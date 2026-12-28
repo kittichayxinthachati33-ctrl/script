@@ -1,0 +1,799 @@
+name: Build Morse Translator APK
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/example/autoclick app/src/main/res/xml app/src/main/res/values
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+            repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+            repositories { google(); mavenCentral() }
+          }
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'com.example.autoclick'
+            compileSdk 34
+            defaultConfig {
+              applicationId 'com.example.autoclick'
+              minSdk 29
+              targetSdk 34
+              versionCode 4
+              versionName '3.0-Translator'
+            }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <application
+                  android:label="Morse Thai-Intl"
+                  android:theme="@android:style/Theme.DeviceDefault.Light.DarkActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.CATEGORY_LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".ClickService"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/service" />
+                  </service>
+
+                  <service
+                      android:name=".CaptureService"
+                      android:foregroundServiceType="mediaProjection"
+                      android:exported="false" />
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <resources>
+              <string name="app_name">Morse Thai-Intl</string>
+              <string name="acc_desc">ฟังรหัสมอร์สสากลแปลเป็นไทย และแปลไทยเป็นมอร์สสากล</string>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/xml/service.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:description="@string/acc_desc"
+              android:accessibilityEventTypes="typeAllMask"
+              android:accessibilityFlags="flagDefault"
+              android:canPerformGestures="true"
+              android:notificationTimeout="100" />
+          EOF
+
+          cat > app/src/main/java/com/example/autoclick/Morse.java <<'EOF'
+          package com.example.autoclick;
+
+          import java.util.HashMap;
+          import java.util.Map;
+
+          public class Morse {
+              private static final Map<String, String> TO_MORSE = new HashMap<>();
+              private static final Map<String, String> FROM_MORSE = new HashMap<>();
+
+              static {
+                  add("A", ".-"); add("B", "-..."); add("C", "-.-."); add("D", "-..");
+                  add("E", "."); add("F", "..-."); add("G", "--."); add("H", "....");
+                  add("I", ".."); add("J", ".---"); add("K", "-.-"); add("L", ".-..");
+                  add("M", "--"); add("N", "-."); add("O", "---"); add("P", ".--.");
+                  add("Q", "--.-"); add("R", ".-."); add("S", "..."); add("T", "-");
+                  add("U", "..-"); add("V", "...-"); add("W", ".--"); add("X", "-..-");
+                  add("Y", "-.--"); add("Z", "--..");
+                  add("0", "-----"); add("1", ".----"); add("2", "..---"); add("3", "...--");
+                  add("4", "....-"); add("5", "....."); add("6", "-...."); add("7", "--...");
+                  add("8", "---.."); add("9", "----.");
+                  add(".", ".-.-.-"); add(",", "--..--"); add("?", "..--.."); add("!", "-.-.--");
+              }
+
+              private static void add(String ch, String code) {
+                  TO_MORSE.put(ch, code);
+                  FROM_MORSE.put(code, ch);
+              }
+
+              public static String encode(String input) {
+                  if (input == null) return "";
+                  String t = input.trim().replace('·', '.').replace('•', '.').replace('−', '-').replace('–', '-').replace('—', '-');
+                  if (t.matches("[.\-/\s]+")) {
+                      return t.replaceAll("\s*/\s*", " / ").replaceAll("\s+", " ");
+                  }
+                  StringBuilder out = new StringBuilder();
+                  for (String word : t.toUpperCase().split("\s+")) {
+                      StringBuilder w = new StringBuilder();
+                      for (int i = 0; i < word.length(); i++) {
+                          String ch = String.valueOf(word.charAt(i));
+                          String code = TO_MORSE.get(ch);
+                          if (code != null) {
+                              if (w.length() > 0) w.append(" ");
+                              w.append(code);
+                          }
+                      }
+                      if (w.length() > 0) {
+                          if (out.length() > 0) out.append(" / ");
+                          out.append(w);
+                      }
+                  }
+                  return out.toString();
+              }
+
+              public static String decode(String morse) {
+                  if (morse == null || morse.trim().isEmpty()) return "";
+                  StringBuilder out = new StringBuilder();
+                  for (String word : morse.trim().split("\s*/\s*")) {
+                      for (String letter : word.trim().split("\s+")) {
+                          String ch = FROM_MORSE.get(letter);
+                          out.append(ch != null ? ch : "?");
+                      }
+                      out.append(" ");
+                  }
+                  return out.toString().trim();
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/autoclick/Translator.java <<'EOF'
+          package com.example.autoclick;
+
+          import org.json.JSONArray;
+          import java.io.BufferedReader;
+          import java.io.InputStreamReader;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.net.URLEncoder;
+          import java.nio.charset.StandardCharsets;
+
+          public class Translator {
+              public interface Callback {
+                  void onResult(String translatedText);
+              }
+
+              public static void translate(String text, String fromLang, String toLang, Callback cb) {
+                  new Thread(() -> {
+                      try {
+                          if (text == null || text.trim().isEmpty()) {
+                              cb.onResult("");
+                              return;
+                          }
+                          String q = URLEncoder.encode(text.trim(), "UTF-8");
+                          String urlStr = "https://translate.googleapis.com/translate_a/single?client=gtx&sl="
+                                  + fromLang + "&tl=" + toLang + "&dt=t&q=" + q;
+                          HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                          conn.setRequestProperty("User-Agent", "Mozilla/5.0");
+                          conn.setConnectTimeout(5000);
+                          conn.setReadTimeout(5000);
+
+                          BufferedReader reader = new BufferedReader(
+                                  new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
+                          StringBuilder sb = new StringBuilder();
+                          String line;
+                          while ((line = reader.readLine()) != null) sb.append(line);
+                          reader.close();
+
+                          JSONArray root = new JSONArray(sb.toString());
+                          JSONArray sentences = root.getJSONArray(0);
+                          StringBuilder result = new StringBuilder();
+                          for (int i = 0; i < sentences.length(); i++) {
+                              result.append(sentences.getJSONArray(i).getString(0));
+                          }
+                          cb.onResult(result.toString());
+                      } catch (Exception e) {
+                          cb.onResult("[แปลไม่สำเร็จ: เช็กเน็ต] " + text);
+                      }
+                  }).start();
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/autoclick/MainActivity.java <<'EOF'
+          package com.example.autoclick;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.content.pm.PackageManager;
+          import android.media.projection.MediaProjectionManager;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.widget.*;
+
+          public class MainActivity extends Activity {
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  SharedPreferences prefs = getSharedPreferences("morse", MODE_PRIVATE);
+
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(36, 36, 36, 36);
+
+                  TextView title = new TextView(this);
+                  title.setText("แปลมอร์สสากล <-> ภาษาไทย");
+                  title.setTextSize(22);
+                  root.addView(title);
+
+                  TextView guide = new TextView(this);
+                  guide.setText("\nวิธีใช้งาน:\n1. กดอนุญาตดักเสียงในเครื่อง (เพื่อให้ปุ่มลอยกดฟังและหยุดได้ตลอดเวลา)\n2. กดเปิดปุ่มลอย (สิทธิ์การช่วยเหลือพิเศษ)\n3. ใช้งานทั้งหมดบนหน้าต่างลอยได้เลย (ลากย้ายมุมได้)\n");
+                  root.addView(guide);
+
+                  Button permAudioBtn = new Button(this);
+                  permAudioBtn.setText("1. เปิดระบบดักฟังเสียงในเครื่อง (เตรียมพร้อม)");
+                  permAudioBtn.setOnClickListener(v -> {
+                      if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                          requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 3);
+                      }
+                      if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                          requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
+                      } else {
+                          MediaProjectionManager m = getSystemService(MediaProjectionManager.class);
+                          startActivityForResult(m.createScreenCaptureIntent(), 2);
+                      }
+                  });
+                  root.addView(permAudioBtn);
+
+                  Button accBtn = new Button(this);
+                  accBtn.setText("2. เปิดหน้าต่างลอย (สิทธิ์การช่วยเหลือพิเศษ)");
+                  accBtn.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+                  root.addView(accBtn);
+
+                  TextView wpmLabel = new TextView(this);
+                  wpmLabel.setText("\nความเร็วในการกดส่ง (WPM): " + prefs.getInt("wpm", 12));
+                  root.addView(wpmLabel);
+
+                  SeekBar seek = new SeekBar(this);
+                  seek.setMax(20);
+                  seek.setProgress(prefs.getInt("wpm", 12) - 5);
+                  seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                      public void onProgressChanged(SeekBar s, int p, boolean u) {
+                          int val = p + 5;
+                          prefs.edit().putInt("wpm", val).apply();
+                          wpmLabel.setText("\nความเร็วในการกดส่ง (WPM): " + val);
+                      }
+                      public void onStartTrackingTouch(SeekBar s) {}
+                      public void onStopTrackingTouch(SeekBar s) {}
+                  });
+                  root.addView(seek);
+
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.setFitsSystemWindows(true);
+                  scroll.addView(root);
+                  setContentView(scroll);
+              }
+
+              @Override
+              protected void onActivityResult(int request, int result, Intent data) {
+                  if (request == 2 && result == RESULT_OK) {
+                      startForegroundService(new Intent(this, CaptureService.class)
+                              .putExtra("code", result).putExtra("data", data));
+                      Toast.makeText(this, "ระบบดักเสียงพร้อมแล้ว! กดฟังบนปุ่มลอยได้เลย", Toast.LENGTH_LONG).show();
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/autoclick/ClickService.java <<'EOF'
+          package com.example.autoclick;
+
+          import android.accessibilityservice.AccessibilityService;
+          import android.accessibilityservice.GestureDescription;
+          import android.app.AlertDialog;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.IntentFilter;
+          import android.content.SharedPreferences;
+          import android.graphics.Color;
+          import android.graphics.Path;
+          import android.graphics.PixelFormat;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Build;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+
+          public class ClickService extends AccessibilityService {
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private WindowManager wm;
+              private View target;
+              private LinearLayout panel;
+              private LinearLayout bodyLayout;
+              private WindowManager.LayoutParams targetParams;
+              private WindowManager.LayoutParams panelParams;
+
+              private Button listenBtn;
+              private TextView statusMeter;
+              private TextView receivedResult;
+
+              private TextView sendPreview;
+              private Button sendBtn;
+
+              private boolean isListening = false;
+              private boolean isSending = false;
+              private boolean minimized = false;
+              private int generation = 0;
+
+              private String readyEnglishToSend = "HELLO";
+              private String readyMorseToSend = ".... . .-.. .-.. ---";
+
+              private final BroadcastReceiver audioReceiver = new BroadcastReceiver() {
+                  @Override
+                  public void onReceive(Context context, Intent intent) {
+                      String action = intent.getAction();
+                      if ("MORSE_LIVE_STATUS".equals(action)) {
+                          int level = intent.getIntExtra("level", 0);
+                          String liveMorse = intent.getStringExtra("morse");
+                          StringBuilder bars = new StringBuilder();
+                          for (int i = 0; i < 10; i++) bars.append(i < level ? "█" : "░");
+                          statusMeter.setText("🔴 กำลังฟังจริง! เสียง: [" + bars + "]\nรหัสที่จับได้: " + (liveMorse.isEmpty() ? "(รอเสียงติ๊ด...)" : liveMorse));
+                      } else if ("MORSE_FINAL_RESULT".equals(action)) {
+                          String morse = intent.getStringExtra("morse");
+                          String eng = intent.getStringExtra("eng");
+                          if (eng == null || eng.trim().isEmpty()) {
+                              receivedResult.setText("ผลแปล: ไม่พบเสียงรหัสมอร์สในรอบนี้");
+                              return;
+                          }
+                          receivedResult.setText("กำลังแปล \"" + eng + "\" เป็นภาษาไทย...");
+                          Translator.translate(eng, "en", "th", thai -> handler.post(() -> {
+                              receivedResult.setText("📥 มอร์ส: " + morse + "\nอังกฤษ: " + eng + "\n🇹🇭 แปลไทย: " + thai);
+                          }));
+                      }
+                  }
+              };
+
+              private void send(String code, int index, int unit, int run) {
+                  if (run != generation) return;
+                  if (index >= code.length()) {
+                      setSending(false);
+                      return;
+                  }
+                  char c = code.charAt(index);
+                  if (c != '.' && c != '-') {
+                      boolean word = c == '/';
+                      int next = index + 1;
+                      while (next < code.length() && (code.charAt(next) == ' ' || code.charAt(next) == '/')) {
+                          word |= code.charAt(next) == '/';
+                          next++;
+                      }
+                      int resume = next;
+                      handler.postDelayed(() -> send(code, resume, unit, run), unit * (word ? 6L : 2L));
+                      return;
+                  }
+                  int[] pos = new int[2];
+                  target.getLocationOnScreen(pos);
+                  Path path = new Path();
+                  path.moveTo(Math.max(0, pos[0] + target.getWidth() / 2f), Math.max(0, pos[1] + target.getHeight() / 2f));
+                  GestureDescription gesture = new GestureDescription.Builder()
+                          .addStroke(new GestureDescription.StrokeDescription(path, 0, c == '.' ? unit : unit * 3L))
+                          .build();
+                  boolean sent = dispatchGesture(gesture, new GestureResultCallback() {
+                      @Override
+                      public void onCompleted(GestureDescription g) {
+                          handler.postDelayed(() -> send(code, index + 1, unit, run), unit);
+                      }
+                      @Override
+                      public void onCancelled(GestureDescription g) {
+                          if (run == generation) setSending(false);
+                      }
+                  }, null);
+                  if (!sent) setSending(false);
+              }
+
+              private WindowManager.LayoutParams params(int w, int h, int x, int y) {
+                  WindowManager.LayoutParams p = new WindowManager.LayoutParams(
+                          w, h, x, y,
+                          WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                          PixelFormat.TRANSLUCENT);
+                  p.gravity = Gravity.TOP | Gravity.LEFT;
+                  return p;
+              }
+
+              private void attachDrag(View dragHandle, View viewToMove, WindowManager.LayoutParams layoutParams) {
+                  dragHandle.setOnTouchListener(new View.OnTouchListener() {
+                      float startX, startY;
+                      int originX, originY;
+
+                      @Override
+                      public boolean onTouch(View v, MotionEvent e) {
+                          if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                              startX = e.getRawX();
+                              startY = e.getRawY();
+                              originX = layoutParams.x;
+                              originY = layoutParams.y;
+                          } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                              layoutParams.x = originX + (int) (e.getRawX() - startX);
+                              layoutParams.y = originY + (int) (e.getRawY() - startY);
+                              wm.updateViewLayout(viewToMove, layoutParams);
+                          }
+                          return true;
+                      }
+                  });
+              }
+
+              @Override
+              protected void onServiceConnected() {
+                  wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+
+                  IntentFilter filter = new IntentFilter();
+                  filter.addAction("MORSE_LIVE_STATUS");
+                  filter.addAction("MORSE_FINAL_RESULT");
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      registerReceiver(audioReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+                  } else {
+                      registerReceiver(audioReceiver, filter);
+                  }
+
+                  int size = (int) (50 * getResources().getDisplayMetrics().density);
+                  target = new View(this);
+                  GradientDrawable circle = new GradientDrawable();
+                  circle.setShape(GradientDrawable.OVAL);
+                  circle.setColor(Color.argb(100, 255, 0, 0));
+                  circle.setStroke(6, Color.RED);
+                  target.setBackground(circle);
+                  targetParams = params(size, size, 300, 750);
+                  attachDrag(target, target, targetParams);
+
+                  panel = new LinearLayout(this);
+                  panel.setOrientation(LinearLayout.VERTICAL);
+                  GradientDrawable bg = new GradientDrawable();
+                  bg.setColor(Color.argb(235, 25, 28, 34));
+                  bg.setCornerRadius(24);
+                  bg.setStroke(2, Color.parseColor("#4CAF50"));
+                  panel.setBackground(bg);
+                  panel.setPadding(16, 12, 16, 16);
+
+                  LinearLayout header = new LinearLayout(this);
+                  header.setOrientation(LinearLayout.HORIZONTAL);
+                  header.setGravity(Gravity.CENTER_VERTICAL);
+
+                  TextView dragTitle = new TextView(this);
+                  dragTitle.setText("⠿ จับตรงนี้เพื่อลากย้าย ");
+                  dragTitle.setTextColor(Color.WHITE);
+                  dragTitle.setPadding(8, 8, 16, 8);
+                  panelParams = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, 30, 150);
+                  attachDrag(dragTitle, panel, panelParams);
+
+                  Button minBtn = new Button(this);
+                  minBtn.setText("ย่อ");
+                  minBtn.setOnClickListener(v -> {
+                      minimized = !minimized;
+                      bodyLayout.setVisibility(minimized ? View.GONE : View.VISIBLE);
+                      minBtn.setText(minimized ? "ขยาย" : "ย่อ");
+                  });
+
+                  Button closeBtn = new Button(this);
+                  closeBtn.setText("ปิด");
+                  closeBtn.setOnClickListener(v -> disableSelf());
+
+                  header.addView(dragTitle);
+                  header.addView(minBtn);
+                  header.addView(closeBtn);
+                  panel.addView(header);
+
+                  bodyLayout = new LinearLayout(this);
+                  bodyLayout.setOrientation(LinearLayout.VERTICAL);
+
+                  listenBtn = new Button(this);
+                  listenBtn.setText("🎧 กดเริ่มฟังเสียงมอร์ส");
+                  listenBtn.setBackgroundColor(Color.parseColor("#1565C0"));
+                  listenBtn.setTextColor(Color.WHITE);
+                  listenBtn.setOnClickListener(v -> toggleListen());
+                  bodyLayout.addView(listenBtn);
+
+                  statusMeter = new TextView(this);
+                  statusMeter.setTextColor(Color.LTGRAY);
+                  statusMeter.setText("สถานะ: ยังไม่ได้กดฟัง");
+                  statusMeter.setPadding(8, 6, 8, 6);
+                  bodyLayout.addView(statusMeter);
+
+                  receivedResult = new TextView(this);
+                  receivedResult.setTextColor(Color.GREEN);
+                  receivedResult.setText("🇹🇭 แปลไทย: (กดฟังแล้วกดหยุดเพื่อแปล)");
+                  receivedResult.setPadding(8, 4, 8, 12);
+                  bodyLayout.addView(receivedResult);
+
+                  Button typeThaiBtn = new Button(this);
+                  typeThaiBtn.setText("✍️ พิมพ์ไทย -> แปลเป็นมอร์สสากล");
+                  typeThaiBtn.setOnClickListener(v -> showThaiInputDialog());
+                  bodyLayout.addView(typeThaiBtn);
+
+                  sendPreview = new TextView(this);
+                  sendPreview.setTextColor(Color.YELLOW);
+                  sendPreview.setText("พร้อมส่ง: HELLO (" + readyMorseToSend + ")");
+                  sendPreview.setPadding(8, 6, 8, 6);
+                  bodyLayout.addView(sendPreview);
+
+                  sendBtn = new Button(this);
+                  sendBtn.setText("▶ กดส่งรหัสมอร์สออกไป");
+                  sendBtn.setBackgroundColor(Color.parseColor("#2E7D32"));
+                  sendBtn.setTextColor(Color.WHITE);
+                  sendBtn.setOnClickListener(v -> setSending(!isSending));
+                  bodyLayout.addView(sendBtn);
+
+                  panel.addView(bodyLayout);
+                  wm.addView(target, targetParams);
+                  wm.addView(panel, panelParams);
+              }
+
+              private void toggleListen() {
+                  isListening = !isListening;
+                  Intent cmd = new Intent("MORSE_CAPTURE_CMD");
+                  cmd.setPackage(getPackageName());
+                  cmd.putExtra("listen", isListening);
+                  sendBroadcast(cmd);
+
+                  if (isListening) {
+                      listenBtn.setText("⏹ หยุดฟังและแปลเป็นไทย");
+                      listenBtn.setBackgroundColor(Color.parseColor("#C62828"));
+                      statusMeter.setText("🔴 กำลังฟัง... (กำลังรอสัญญาณเสียง)");
+                  } else {
+                      listenBtn.setText("🎧 กดเริ่มฟังเสียงมอร์ส");
+                      listenBtn.setBackgroundColor(Color.parseColor("#1565C0"));
+                      statusMeter.setText("สถานะ: หยุดฟังแล้ว");
+                  }
+              }
+
+              private void showThaiInputDialog() {
+                  EditText input = new EditText(this);
+                  input.setHint("พิมพ์ภาษาไทยที่ต้องการส่ง เช่น สวัสดีเพื่อน");
+
+                  AlertDialog dialog = new AlertDialog.Builder(this)
+                          .setTitle("พิมพ์ภาษาไทย")
+                          .setView(input)
+                          .setPositiveButton("แปลเป็นมอร์สสากล", (d, w) -> {
+                              String thai = input.getText().toString().trim();
+                              if (thai.isEmpty()) return;
+                              sendPreview.setText("กำลังแปล \"" + thai + "\" เป็นอังกฤษ...");
+                              Translator.translate(thai, "th", "en", eng -> handler.post(() -> {
+                                  readyEnglishToSend = eng.toUpperCase();
+                                  readyMorseToSend = Morse.encode(readyEnglishToSend);
+                                  sendPreview.setText("ไทย: " + thai + "\nอังกฤษ: " + readyEnglishToSend + "\nมอร์ส: " + readyMorseToSend);
+                              }));
+                          })
+                          .setNegativeButton("ยกเลิก", null)
+                          .create();
+                  if (dialog.getWindow() != null) {
+                      dialog.getWindow().setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY);
+                  }
+                  dialog.show();
+              }
+
+              private void setSending(boolean on) {
+                  isSending = on;
+                  sendBtn.setText(on ? "⏹ หยุดกดส่ง" : "▶ กดส่งรหัสมอร์สออกไป");
+                  sendBtn.setBackgroundColor(Color.parseColor(on ? "#C62828" : "#2E7D32"));
+
+                  if (on) targetParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                  else targetParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                  wm.updateViewLayout(target, targetParams);
+
+                  int run = ++generation;
+                  if (on) {
+                      SharedPreferences prefs = getSharedPreferences("morse", MODE_PRIVATE);
+                      int unit = 1200 / prefs.getInt("wpm", 12);
+                      handler.postDelayed(() -> send(readyMorseToSend, 0, unit, run), 400);
+                  }
+              }
+
+              @Override public void onAccessibilityEvent(AccessibilityEvent e) {}
+              @Override public void onInterrupt() {}
+
+              @Override
+              public void onDestroy() {
+                  isSending = false;
+                  generation++;
+                  try { unregisterReceiver(audioReceiver); } catch (Exception ignored) {}
+                  if (target != null) wm.removeView(target);
+                  if (panel != null) wm.removeView(panel);
+                  super.onDestroy();
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/autoclick/CaptureService.java <<'EOF'
+          package com.example.autoclick;
+
+          import android.app.*; import android.content.BroadcastReceiver; import android.content.Context; import android.content.Intent; import android.content.IntentFilter; import android.content.pm.ServiceInfo; import android.media.*;
+          import android.media.projection.*; import android.os.*;
+          import android.widget.Toast;
+
+          public class CaptureService extends Service {
+              private volatile boolean serviceRunning = false;
+              private volatile boolean isListening = false;
+              private Thread thread;
+              private final StringBuilder morseBuffer = new StringBuilder();
+
+              private final BroadcastReceiver cmdReceiver = new BroadcastReceiver() {
+                  @Override
+                  public void onReceive(Context context, Intent intent) {
+                      boolean startListen = intent.getBooleanExtra("listen", false);
+                      if (startListen) {
+                          synchronized (morseBuffer) { morseBuffer.setLength(0); }
+                          isListening = true;
+                      } else {
+                          isListening = false;
+                          String finalMorse;
+                          synchronized (morseBuffer) { finalMorse = morseBuffer.toString().trim(); }
+                          String eng = Morse.decode(finalMorse);
+                          Intent res = new Intent("MORSE_FINAL_RESULT");
+                          res.setPackage(getPackageName());
+                          res.putExtra("morse", finalMorse);
+                          res.putExtra("eng", eng);
+                          sendBroadcast(res);
+                      }
+                  }
+              };
+
+              @Override public IBinder onBind(Intent i) { return null; }
+
+              @Override
+              public int onStartCommand(Intent intent, int flags, int id) {
+                  if (serviceRunning || intent == null) return START_NOT_STICKY;
+
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      registerReceiver(cmdReceiver, new IntentFilter("MORSE_CAPTURE_CMD"), Context.RECEIVER_NOT_EXPORTED);
+                  } else {
+                      registerReceiver(cmdReceiver, new IntentFilter("MORSE_CAPTURE_CMD"));
+                  }
+
+                  getSystemService(NotificationManager.class).createNotificationChannel(
+                          new NotificationChannel("cap", "ระบบดักเสียงมอร์ส", NotificationManager.IMPORTANCE_LOW));
+                  startForeground(1, new Notification.Builder(this, "cap")
+                          .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                          .setContentTitle("ระบบดักเสียงมอร์สพร้อมทำงาน").build(),
+                          ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+
+                  try {
+                      MediaProjection projection = getSystemService(MediaProjectionManager.class)
+                              .getMediaProjection(intent.getIntExtra("code", 0), intent.getParcelableExtra("data"));
+                      AudioPlaybackCaptureConfiguration config = new AudioPlaybackCaptureConfiguration.Builder(projection)
+                              .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                              .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                              .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN).build();
+                      AudioRecord record = new AudioRecord.Builder()
+                              .setAudioFormat(new AudioFormat.Builder()
+                                      .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                      .setSampleRate(16000)
+                                      .setChannelMask(AudioFormat.CHANNEL_IN_MONO).build())
+                              .setBufferSizeInBytes(32000)
+                              .setAudioPlaybackCaptureConfig(config).build();
+                      serviceRunning = true;
+                      thread = new Thread(() -> audioLoop(record, projection));
+                      thread.start();
+                  } catch (Exception e) {
+                      Toast.makeText(this, "เปิดดักเสียงไม่ได้: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                      stopSelf();
+                  }
+                  return START_NOT_STICKY;
+              }
+
+              private void audioLoop(AudioRecord record, MediaProjection projection) {
+                  byte[] buf = new byte[1600];
+                  record.startRecording();
+
+                  boolean isToneOn = false;
+                  long stateStartTime = System.currentTimeMillis();
+                  int threshold = 1200;
+                  long lastUiUpdate = 0;
+
+                  while (serviceRunning) {
+                      int n = record.read(buf, 0, buf.length);
+                      if (n <= 0) break;
+
+                      if (!isListening) {
+                          isToneOn = false;
+                          stateStartTime = System.currentTimeMillis();
+                          continue;
+                      }
+
+                      int peak = 0;
+                      for (int i = 0; i + 1 < n; i += 2) {
+                          int sample = Math.abs((short) ((buf[i] & 255) | (buf[i + 1] << 8)));
+                          if (sample > peak) peak = sample;
+                      }
+
+                      boolean active = peak > threshold;
+                      long now = System.currentTimeMillis();
+                      long duration = now - stateStartTime;
+
+                      if (active && !isToneOn) {
+                          synchronized (morseBuffer) {
+                              if (morseBuffer.length() > 0) {
+                                  if (duration > 550) morseBuffer.append(" / ");
+                                  else if (duration > 200) morseBuffer.append(" ");
+                              }
+                          }
+                          isToneOn = true;
+                          stateStartTime = now;
+                      } else if (!active && isToneOn) {
+                          if (duration >= 30) {
+                              synchronized (morseBuffer) {
+                                  morseBuffer.append(duration < 180 ? "." : "-");
+                              }
+                          }
+                          isToneOn = false;
+                          stateStartTime = now;
+                      }
+
+                      if (now - lastUiUpdate > 150) {
+                          lastUiUpdate = now;
+                          int level = Math.min(10, peak / 800);
+                          String currentMorse;
+                          synchronized (morseBuffer) { currentMorse = morseBuffer.toString(); }
+                          Intent status = new Intent("MORSE_LIVE_STATUS");
+                          status.setPackage(getPackageName());
+                          status.putExtra("level", level);
+                          status.putExtra("morse", currentMorse);
+                          sendBroadcast(status);
+                      }
+                  }
+
+                  record.release();
+                  projection.stop();
+              }
+
+              @Override
+              public void onDestroy() {
+                  serviceRunning = false;
+                  try { unregisterReceiver(cmdReceiver); } catch (Exception ignored) {}
+                  try { if (thread != null) thread.join(2000); } catch (InterruptedException ignored) {}
+                  super.onDestroy();
+              }
+          }
+          EOF
+
+      - name: Build
+        run: gradle assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: morse-thai-intl-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
